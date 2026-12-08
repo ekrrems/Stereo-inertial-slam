@@ -55,6 +55,13 @@ namespace RigVis
 		const Eigen::Isometry3d& currentPose = keyframes_.back().worldFromCamera;
 		const double meters = (best.worldFromCamera.translation() - currentPose.translation()).norm();
 		const double degrees = rotationAngleDegrees(currentPose.linear().transpose() * best.worldFromCamera.linear());
+		if (meters > loopMaxCorrectionMeters_ || degrees > loopMaxCorrectionDegrees_) {
+			std::cout << std::fixed << std::setprecision(2) << "Loop refused: kf " << current << " <-> kf "
+					  << best.candidateKeyframe << " would correct " << meters << " m, " << degrees
+					  << " deg (more than the odometry can drift: wrong place)\n";
+			pendingLoopCandidate_ = -1;
+			return;
+		}
 		stats_.loopCandidate = static_cast<long>(best.candidateKeyframe);
 		stats_.loopInliers = best.inliers;
 		stats_.loopCorrectionMeters = meters;

@@ -511,8 +511,12 @@ namespace RigVis
 		extractCurrentFeatures(frame);
 		stats_.features = currentLeft_.keypoints.size();
 
-		// Constant-velocity motion model: assume the last frame-to-frame motion repeats.
-		predictedWorldFromCamera_ = worldFromCamera_ * velocity_;
+		// Prediction: the external motion prior (IMU) if given, else the constant-velocity
+		// model (assume the last frame-to-frame motion repeats).
+		predictedWorldFromCamera_ = worldFromCamera_ * (hasMotionPrior_ ? motionPrior_ : velocity_);
+		stats_.usedMotionPrior = hasMotionPrior_;
+		const bool gateWithPrior = hasMotionPrior_ && priorGateTranslationM_ > 0.0;
+		hasMotionPrior_ = false;
 
 		if (currentLeft_.descriptors.empty() || currentRight_.descriptors.empty()) {
 			std::cout << "No descriptors in current stereo frame\n";
@@ -549,12 +553,33 @@ namespace RigVis
 
 		// Normal tracker: only the last N keyframes' landmarks. It needs no
 		// current stereo, so it runs even when stereo matching is weak.
-		const bool usedLocalMapTracking = trackFromLocalKeyframes();
+		bool usedLocalMapTracking = trackFromLocalKeyframes();
 
 		bool usedPreviousStereoTracking = false;
 		if (!usedLocalMapTracking) {
 			std::cout << "Local-keyframe PnP failed; trying previous stereo PnP...\n";
 			usedPreviousStereoTracking = trackFromPreviousStereo();
+		}
+
+		// Sanity check against the IMU prediction. PnP on a few features of a nearly blank
+		// view can "succeed" with a pose metres away; one such frame breaks the map for good.
+		// Several rejections in a row with a well-supported pose: trust vision (the prior may
+		// be the one that drifted).
+		if (gateWithPrior && (usedLocalMapTracking || usedPreviousStereoTracking)) {
+			const Eigen::Isometry3d diff = predictedWorldFromCamera_.inverse() * worldFromCamera_;
+			const double dt = diff.translation().norm();
+			const double dr = Eigen::AngleAxisd(diff.linear()).angle() * 180.0 / M_PI;
+			const bool wellSupported = stats_.localInliers >= 60 && priorRejectStreak_ >= 5;
+			if ((dt > priorGateTranslationM_ || dr > priorGateRotationDeg_) && !wellSupported) {
+				std::cout << "Tracking rejected: " << dt << " m / " << dr
+						  << " deg from the IMU prediction (inliers " << stats_.localInliers << ")\n";
+				usedLocalMapTracking = usedPreviousStereoTracking = false;
+				stats_.rejectedByPrior = true;
+				++priorRejectStreak_;
+				std::fill(currentLeft_.mapPointIds.begin(), currentLeft_.mapPointIds.end(), -1);
+			} else {
+				priorRejectStreak_ = 0;
+			}
 		}
 
 		if (usedLocalMapTracking || usedPreviousStereoTracking) {

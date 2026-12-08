@@ -222,6 +222,21 @@ namespace RigVis
 		windowImu_.clear();
 	}
 
+	bool VisualInertialFusion::predictCameraMotion(double timestamp_s,
+												   Eigen::Isometry3d& previousFromCurrentCamera) const
+	{
+		if (!estimator_.initialized()) return false;
+		Estimator copy = estimator_;   // propagate a copy: the filter itself stays untouched
+		copy.propagateTo(timestamp_s);
+		// Robocentric state: the body motion since the last camera frame, T_Bprev_Bcur.
+		Eigen::Isometry3d deltaBody = Eigen::Isometry3d::Identity();
+		deltaBody.linear() = copy.state().quaternionWB.normalized().toRotationMatrix();
+		deltaBody.translation() = copy.state().positionW;
+		// T_Cprev_Ccur = T_CB * T_Bprev_Bcur * T_BC
+		previousFromCurrentCamera = cameraFromImu_ * deltaBody * imuFromCamera_;
+		return true;
+	}
+
 	Eigen::Isometry3d VisualInertialFusion::cameraPose() const
 	{
 		if (!estimator_.initialized()) return lastVisualPose_;

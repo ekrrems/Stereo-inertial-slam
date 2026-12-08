@@ -133,6 +133,8 @@ namespace RigVis
 		std::size_t localKeyframes = 0;    // keyframes whose points formed the local map
 		std::size_t localPairs = 0;        // 3D-2D pairs after the ratio test
 		std::size_t localInliers = 0;      // PnP RANSAC inliers
+		bool usedMotionPrior = false;      // prediction came from setMotionPrior() (IMU)
+		bool rejectedByPrior = false;      // tracking result disagreed with the prior: treated as lost
 
 		// Fallback tracker: previous-frame stereo 3D -> current 2D.
 		std::size_t fallbackPairs = 0;
@@ -186,6 +188,7 @@ namespace RigVis
 
 			const std::vector<SparseMapPoint>& mapPoints() const { return mapPoints_; }
 			const std::vector<Keyframe>& keyframes() const { return keyframes_; }
+			const std::unordered_map<std::size_t, DenseCloud>& denseClouds() const { return denseClouds_; }
 			const Eigen::Isometry3d& currentPose() const { return worldFromCamera_; }
 			const ImageFeatures& currentLeftFeatures() const { return currentLeft_; }
 			const ImageFeatures& currentRightFeatures() const { return currentRight_; }
@@ -208,6 +211,15 @@ namespace RigVis
 			// Loop closure: Off, DetectOnly (verify and log, change nothing), Correct.
 			enum class LoopClosureMode { Off, DetectOnly, Correct };
 			void setLoopClosure(LoopClosureMode mode) { loopClosureMode_ = mode; }
+			// Indoors (repeated furniture, symmetric rooms) a verified loop can still be the wrong
+			// place. A correction larger than the drift the odometry can have is refused.
+			// searchRadius: candidates only among old keyframes this close (KITTI default 50 m).
+			void setLoopLimits(double maxCorrectionM, double maxCorrectionDeg, double searchRadiusM)
+			{
+				loopMaxCorrectionMeters_ = maxCorrectionM;
+				loopMaxCorrectionDegrees_ = maxCorrectionDeg;
+				loopSearchRadiusMeters_ = searchRadiusM;
+			}
 			std::size_t loopsClosed() const { return loopsClosed_; }
 
 			// ---- Map export (src/MapExport.cpp). PLY opens in Metashape
@@ -224,6 +236,31 @@ namespace RigVis
 			// Per keyframe: image file name, position, orientation (Metashape reference import).
 			bool exportKeyframesCsv(const std::string& path, bool zUp = true) const;
 			void setDenseMapping(bool enabled) { denseOptions_.enabled = enabled; }
+			// Motion of the left camera since the previous processed frame (T_prev_cur), e.g. from
+			// the IMU. Used once, by the next process(), instead of the constant-velocity model
+			// for the predicted pose: map-point projection while tracking, and the pose of a
+			// re-initialized local map when tracking was lost.
+			void setMotionPrior(const Eigen::Isometry3d& previousFromCurrent)
+			{
+				motionPrior_ = previousFromCurrent;
+				hasMotionPrior_ = true;
+			}
+			// With a motion prior, a tracked pose further than this from the prediction is
+			// rejected as a wrong PnP solution (few, badly spread features: blank walls) and the
+			// frame is handled like a lost one (predicted pose). <= 0 disables the gate.
+			void setMotionPriorGate(double maxTranslationM, double maxRotationDeg)
+			{
+				priorGateTranslationM_ = maxTranslationM;
+				priorGateRotationDeg_ = maxRotationDeg;
+			}
+			// Full dense-stereo settings (range, disparity search, resolution). Keeps `enabled` as is.
+			void setDenseOptions(const DenseCloudOptions& options)
+			{
+				const bool enabled = denseOptions_.enabled;
+				denseOptions_ = options;
+				denseOptions_.enabled = enabled;
+			}
+			const DenseCloudOptions& denseOptions() const { return denseOptions_; }
 
 			// Dense ICP: align each new dense keyframe cloud with the previous one on a
 			// worker thread; the result enters local/global BA as a relative-pose edge.
@@ -461,6 +498,8 @@ namespace RigVis
 			// ---- Loop closure
 			LoopClosureMode loopClosureMode_ = LoopClosureMode::Correct;
 			double loopSearchRadiusMeters_ = 50.0;        // candidates: old keyframes this close (must exceed drift)
+			double loopMaxCorrectionMeters_ = 1e9;        // refuse loops implying more drift than this
+			double loopMaxCorrectionDegrees_ = 360.0;
 			double loopMaxViewAngleDegrees_ = 45.0;       // ... looking in a similar direction
 			std::size_t loopMinKeyframeGap_ = 100;        // ... and at least this many keyframes older
 			std::size_t loopMaxCandidates_ = 3;
@@ -487,6 +526,11 @@ namespace RigVis
 			// velocity_ = T_{prev,cur}: the last frame-to-frame motion, assumed to repeat.
 			Eigen::Isometry3d velocity_ = Eigen::Isometry3d::Identity();
 			Eigen::Isometry3d predictedWorldFromCamera_ = Eigen::Isometry3d::Identity();
+			Eigen::Isometry3d motionPrior_ = Eigen::Isometry3d::Identity();
+			bool hasMotionPrior_ = false;
+			double priorGateTranslationM_ = 0.20;
+			double priorGateRotationDeg_ = 6.0;
+			std::size_t priorRejectStreak_ = 0;
 			std::size_t minStereoForReinit_ = 30;
 
 			// Print a reprojection report every N keyframes (0 = off).

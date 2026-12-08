@@ -72,6 +72,12 @@ namespace RigVis
 
 			bool initialized() const { return estimator_.initialized(); }
 
+			// IMU-only prediction of the left camera's motion from the previous camera frame
+			// (the last addCameraFrame) to timestamp_s: T_prev_cur. Call after adding the IMU
+			// samples up to the new frame and before addCameraFrame for it. Does not change
+			// the filter. Returns false before initialization.
+			bool predictCameraMotion(double timestamp_s, Eigen::Isometry3d& previousFromCurrentCamera) const;
+
 			// Fused pose of the left camera in the VO world frame (falls back to the
 			// VO pose before initialization).
 			Eigen::Isometry3d cameraPose() const;
